@@ -17,8 +17,7 @@ jobs:
       matrix:
         include:
           - { name: Windows, os: windows-latest }
-          - { name: macOS,   os: macos-latest }
-
+          
     steps:
       - uses: actions/checkout@v4
         env:
