@@ -34,6 +34,14 @@ file(GLOB SAMPLE_FILES CONFIGURE_DEPENDS
     "${POCKETKEYS_SAMPLES_DIR}/*.flac"
     "${POCKETKEYS_SAMPLES_DIR}/*.FLAC")
 
+# Pliki DEMO_* są pomijane, gdy w folderze są też inne (Twoje) próbki,
+# więc nie trzeba ich kasować przy podmianie.
+set(REAL_SAMPLE_FILES ${SAMPLE_FILES})
+list(FILTER REAL_SAMPLE_FILES EXCLUDE REGEX "/DEMO_[^/]*$")
+if(REAL_SAMPLE_FILES)
+    set(SAMPLE_FILES ${REAL_SAMPLE_FILES})
+endif()
+
 if(NOT SAMPLE_FILES)
     message(FATAL_ERROR
         "Brak plików WAV/FLAC w folderze: ${POCKETKEYS_SAMPLES_DIR}\n"
