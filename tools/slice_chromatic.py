@@ -13,8 +13,13 @@ JAK UŻYWAĆ (w terminalu / wierszu poleceń):
   python slice_chromatic.py moje_nagranie.wav --start C2 --out ../Samples
 
   --start    nuta pierwszego zagranego klawisza (np. C2, F#1, albo numer MIDI, np. 36)
+             Bez --start skrypt sam podpowie, jaka to nuta, i nic nie zapisze.
              Konwencja: C4 = 60 = środkowe C.
-  --out      folder docelowy (domyślnie ../Samples obok skryptu)
+  --patch    nazwa brzmienia, np. "Organy" - pliki trafią do Samples/Organy/
+             (to ta nazwa pojawi się w menu wtyczki)
+  --out      folder główny na próbki (domyślnie ../Samples obok skryptu)
+  --max-length  skróć każdą próbkę do tylu sekund (np. 3) - mniejsza wtyczka
+  --format   flac (domyślnie, ok. 2x mniejsze pliki) albo wav
   --expect   ile klawiszy zagrałeś (skrypt ostrzeże, jeśli znajdzie inną liczbę)
   --dry-run  tylko pokaż, co znalazł, niczego nie zapisuj
 
@@ -63,6 +68,35 @@ def db(x: float) -> float:
     return 20.0 * np.log10(max(float(x), 1e-9))
 
 
+def detect_pitch(mono: np.ndarray, sr: int, start: int, end: int):
+    """Zgrubnie wykrywa wysokość dźwięku (autokorelacja). Zwraca (Hz, MIDI) albo None."""
+    a = start + int(0.05 * sr)                      # pomiń atak
+    b = min(end, a + int(0.5 * sr))
+    x = mono[a:b].astype(np.float64)
+    if len(x) < int(0.12 * sr):
+        return None
+    x = x - x.mean()
+    n = 1 << (2 * len(x) - 1).bit_length()
+    spec = np.fft.rfft(x, n)
+    ac = np.fft.irfft(spec * np.conj(spec))[: len(x)]
+    if ac[0] <= 0:
+        return None
+    ac = ac / ac[0]
+    min_lag = int(sr / 2200.0)
+    max_lag = min(len(x) - 1, int(sr / 28.0))
+    if max_lag <= min_lag + 2:
+        return None
+    best = float(ac[min_lag:max_lag].max())
+    for lag in range(min_lag + 1, max_lag - 1):
+        if ac[lag] >= 0.85 * best and ac[lag] > ac[lag - 1] and ac[lag] >= ac[lag + 1]:
+            y0, y1, y2 = ac[lag - 1], ac[lag], ac[lag + 1]
+            denom = y0 - 2 * y1 + y2
+            shift = 0.5 * (y0 - y2) / denom if denom != 0 else 0.0
+            hz = sr / (lag + shift)
+            return hz, int(round(69 + 12 * np.log2(hz / 440.0)))
+    return None
+
+
 def find_segments(mono: np.ndarray, sr: int, threshold_db: float, min_gap: float, min_len: float):
     hop = int(sr * 0.010)
     win = int(sr * 0.020)
@@ -107,9 +141,12 @@ def find_segments(mono: np.ndarray, sr: int, threshold_db: float, min_gap: float
 def main():
     ap = argparse.ArgumentParser(description="Tnie nagranie chromatyczne na próbki.")
     ap.add_argument("input", help="plik WAV/FLAC z nagraniem")
-    ap.add_argument("--start", required=True, help="nuta pierwszego klawisza, np. C2 lub 36")
+    ap.add_argument("--start", help="nuta pierwszego klawisza, np. C2 lub 36 (bez tego skrypt tylko podpowie nutę)")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Samples"))
+    ap.add_argument("--patch", help='nazwa brzmienia (folder w Samples), np. "Organy"')
     ap.add_argument("--prefix", default="KEYS", help="początek nazwy pliku (domyślnie KEYS)")
+    ap.add_argument("--max-length", type=float, help="maks. długość próbki w sekundach (np. 3)")
+    ap.add_argument("--format", choices=["flac", "wav"], default="flac", help="format plików (flac)")
     ap.add_argument("--expect", type=int, help="ile nut zagrałeś (do kontroli)")
     ap.add_argument("--threshold", type=float, default=-50.0, help="próg ciszy w dBFS (domyślnie -50)")
     ap.add_argument("--min-gap", type=float, default=0.25, help="minimalna cisza między nutami, s (0.25)")
@@ -120,11 +157,14 @@ def main():
     ap.add_argument("--bits", type=int, choices=[16, 24], default=16, help="głębia bitowa (16)")
     ap.add_argument("--dry-run", action="store_true", help="tylko pokaż wynik")
     args = ap.parse_args()
+    if args.patch:
+        bad = set('\\/:*?"<>|[];')
+        if any(c in bad for c in args.patch):
+            sys.exit('Nazwa brzmienia nie może zawierać znaków: \\ / : * ? " < > | [ ] ;')
+        args.out = os.path.join(args.out, args.patch)
 
     data, sr = sf.read(args.input, dtype="float32", always_2d=True)
     mono = data.mean(axis=1)
-    start_note = parse_note(args.start)
-
     segments, noise_floor = find_segments(mono, sr, args.threshold, args.min_gap, args.min_len)
     print(f"Plik: {args.input}  ({len(data) / sr:.1f} s, {sr} Hz, {data.shape[1]} kan.)")
     print(f"Poziom szumu tła: ok. {noise_floor:.0f} dBFS, próg: {args.threshold:.0f} dBFS")
@@ -139,6 +179,17 @@ def main():
 
     if not segments:
         sys.exit("Nie znaleziono żadnej nuty.")
+
+    guess = detect_pitch(mono, sr, segments[0][0], segments[0][1])
+    if guess:
+        print(f"Pierwsza nuta brzmi jak: {note_name(guess[1])} (ok. {guess[0]:.0f} Hz, numer MIDI {guess[1]}). To tylko podpowiedź - sprawdź słuchem/stroikiem.")
+    if args.start is None:
+        hint = note_name(guess[1]) if guess else "C2"
+        sys.exit(f"\nNie podano --start. Uruchom ponownie, dopisując np.:  --start {hint}")
+    start_note = parse_note(args.start)
+    if guess and guess[1] != start_note:
+        print(f"UWAGA: podałeś --start {args.start}, a pierwsza nuta brzmi jak {note_name(guess[1])}. "
+              f"Jeśli to pomyłka o oktawę, nuty będą przesunięte!")
     if start_note + len(segments) - 1 > 127:
         sys.exit("Za dużo nut - wyszłyby poza zakres MIDI 0-127. Sprawdź --start.")
 
@@ -151,6 +202,8 @@ def main():
         a = max(0, s - pre)
         b = min(len(data), e + post)
         clip = data[a:b].copy()
+        if args.max_length:
+            clip = clip[: int(args.max_length * sr)]
         if args.mono and clip.shape[1] > 1:
             clip = clip.mean(axis=1, keepdims=True)
         f = min(fade, len(clip))
@@ -179,17 +232,17 @@ def main():
     subtype = "PCM_16" if args.bits == 16 else "PCM_24"
     for i, ((s, e), clip) in enumerate(zip(segments, clips)):
         midi = start_note + i
-        fname = f"{args.prefix}_{midi:03d}.wav"
+        fname = f"{args.prefix}_{midi:03d}.{args.format}"
         print(f"{i + 1:>3}  {note_name(midi):<5} {midi:>4}  {s / sr:>6.2f}s  {len(clip) / sr:>7.2f}s  {fname}")
         if not args.dry_run:
-            sf.write(os.path.join(args.out, fname), clip * gain, sr, subtype=subtype)
+            sf.write(os.path.join(args.out, fname), clip * gain, sr, subtype=subtype, format=args.format.upper())
 
     print()
     if args.dry_run:
         print("Tryb próbny - nic nie zapisano.")
     else:
         print(f"Zapisano {len(clips)} plików w: {os.path.abspath(args.out)}")
-        print("Pamiętaj: usuń z folderu Samples stare pliki DEMO_*.wav!")
+        print("Pliki DEMO_* są pomijane przy budowaniu, gdy w folderze są Twoje próbki.")
 
 
 if __name__ == "__main__":

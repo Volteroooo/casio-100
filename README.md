@@ -1,10 +1,10 @@
 # Pocket Keys
 
 Wtyczka **VST3** (Windows, macOS; na macOS także AU) grająca na próbkach nagranych z Twojej klawiatury.
-Polifonia 16 głosów, regulacja: Gain, Attack, Release, Filtr dolnoprzepustowy, Rezonans, klawiatura na ekranie.
+Polifonia 16 głosów, **menu wyboru brzmienia** (wiele brzmień w jednej wtyczce), regulacja: Gain, Attack, Release, Filtr dolnoprzepustowy, Rezonans, klawiatura na ekranie.
 
-W folderze `Samples/` leży na start 16 próbek **demo** (syntetyczne brzmienie), żeby od razu sprawdzić,
-czy cały proces budowania działa. Później podmieniasz je swoimi nagraniami.
+W folderze `Samples/Demo` leży na start 16 próbek **demo** (syntetyczne brzmienie), żeby od razu sprawdzić,
+czy cały proces budowania działa. Później dodajesz swoje brzmienia jako osobne foldery (patrz rozdział 3).
 
 ---
 
@@ -45,49 +45,95 @@ Nie musisz instalować Visual Studio, Xcode ani JUCE. Budowaniem zajmie się Git
    ```
 3. Przeskanuj wtyczki w DAW.
 
-## 3. Własne próbki z Casio
+## 3. Własne brzmienia z Casio
 
-### Nagrywanie
-- Podłącz wyjście liniowe (lub słuchawkowe z mocno obniżoną głośnością) do interfejsu audio. Pilnuj, żeby nie przesterować wejścia.
-- Nagrywaj w Reaperze (lub innym DAW): 24 bity, 48 kHz.
+Wtyczka ma **menu wyboru brzmienia** (pole na górze okna, strzałki `<` `>` i przycisk **Add sounds**).
+Każde brzmienie z keyboardu to osobny **folder** z próbkami.
+
+### Struktura folderu `Samples/`
+```
+Samples/
+  Organy/        <- nazwa folderu = nazwa w menu
+    KEYS_036.flac
+    KEYS_037.flac
+    ...
+  Pianino/
+    KEYS_036.flac
+    ...
+  Smyczki/
+    ...
+```
+- Nazwy folderów: bez znaków `\ / : * ? " < > | [ ] ;`. Polskie litery i spacje działają, ale bezpieczniej bez polskich liter.
+- Kolejność w menu to kolejność alfabetyczna. Chcesz własną? Dopisz numery: `01 Pianino`, `02 Organy`.
+- Pliki luzem w `Samples/` (bez folderu) trafiają do brzmienia „Default”.
+- Brzmienie `Demo` (folder `Samples/Demo`) znika z menu, gdy dodasz własne.
+
+### Nagrywanie (jedno brzmienie)
+- Podłącz wyjście liniowe (lub słuchawkowe z mocno obniżoną głośnością) do wejścia **liniowego** interfejsu audio. Pilnuj, żeby nie przesterować wejścia.
+- Nagrywaj w DAW: 24 bity, 44,1 lub 48 kHz.
 - Wybierz **jedno** brzmienie na klawiaturze, wyłącz wbudowane efekty (pogłos, chorus), jeśli się da.
 - Zagraj **kolejno wszystkie klawisze od najniższego do najwyższego**, po jednym. Każdy trzymaj tak samo długo
-  (3–4 s), puść i poczekaj aż dźwięk **całkiem** wybrzmi (min. 0,5 s ciszy). Dopiero potem następny.
-- Zapisz jako jeden plik WAV.
+  (3 s), puść i poczekaj aż dźwięk **całkiem** wybrzmi (min. 0,5 s ciszy). Dopiero potem następny.
+- Zapisz jako jeden plik WAV. Powtórz dla każdego brzmienia (osobny plik na każde).
 
 ### Cięcie na próbki (skrypt)
-Potrzebujesz Pythona (python.org). W terminalu, w folderze projektu:
+Potrzebujesz Pythona (python.org, przy instalacji zaznacz „Add python.exe to PATH”). W terminalu, w folderze projektu:
 ```
 pip install numpy soundfile
-python tools/slice_chromatic.py moje_nagranie.wav --start C2 --expect 61 --mono
+python tools/slice_chromatic.py organy.wav --patch "Organy" --start C2 --expect 49 --max-length 3 --mono
 ```
-- `--start` to nuta pierwszego zagranego klawisza (np. `C2`; konwencja **C4 = 60 = środkowe C**; można też podać numer MIDI).
+- `--patch` to nazwa brzmienia: pliki trafią do `Samples/Organy/` (a ta nazwa pojawi się w menu).
+- Najpierw uruchom bez `--start`: skrypt podpowie, jaka to nuta (np. `C2`), i niczego nie zapisze. Potem dopisz ją jako `--start C2`.
+  Konwencja: **C4 = 60 = środkowe C** (można też podać numer MIDI). Jeśli podasz inną nutę niż wykryta, skrypt ostrzeże o pomyłce oktawy.
 - `--expect` to liczba klawiszy, które zagrałeś. Skrypt ostrzeże, jeśli znajdzie inną liczbę.
-- `--mono` zmniejsza pliki o połowę (wtyczka zajmie mniej miejsca). Dodatkowo `--even` wyrównuje głośność nut.
-- Najpierw możesz dopisać `--dry-run`, żeby zobaczyć wynik bez zapisywania.
-- Pliki trafiają do `Samples/` jako `KEYS_036.wav`, `KEYS_037.wav`, ...
+- `--max-length 3` skraca próbki do 3 s, `--mono` zmniejsza pliki o połowę, `--even` wyrównuje głośność nut.
+- Domyślny format to **FLAC** (ok. 2x mniejszy niż WAV). Możesz dopisać `--format wav`.
+- Z `--dry-run` zobaczysz wynik bez zapisywania.
 
-Alternatywa bez skryptu: potnij nagranie ręcznie w DAW i nazwij pliki numerem nuty MIDI lub nazwą nuty.
+Alternatywa bez skryptu: potnij nagranie ręcznie w DAW i nazwij pliki numerem nuty MIDI lub nazwą nuty (patrz niżej).
 
 ### Nazwy plików (to ważne)
 Wtyczka rozpoznaje nutę z końcówki nazwy pliku:
 
 | Nazwa pliku | Nuta |
 |---|---|
-| `060.wav`, `KEYS_060.wav` | MIDI 60 (środkowe C) |
+| `060.wav`, `KEYS_060.flac` | MIDI 60 (środkowe C) |
 | `C4.wav`, `Piano_C4.wav` | 60 |
 | `Piano_F#3.wav`, `Piano_Bb2.wav` | 54, 46 |
 
 Numer lub nazwa nuty musi być **ostatnim** elementem nazwy. Pliki, których wtyczka nie rozpozna, są pomijane.
 Nie musisz mieć próbki na każdej nucie: brakujące nuty wtyczka wypełnia, przesuwając wysokość sąsiedniej próbki.
+Ale pamiętaj: w jednym folderze jest **jedno** brzmienie (nie mieszaj pianina i smyczków w jednym folderze).
 
-### Podmiana próbek
-1. **Usuń z folderu `Samples/` wszystkie pliki `DEMO_*.wav`.**
-2. Wrzuć swoje pliki.
-3. Wgraj zmiany na GitHub (w repozytorium: *Add file → Upload files*, a stare pliki DEMO usuń przez kliknięcie pliku → ikona kosza).
-4. Poczekaj na nowy przebieg w Actions i pobierz wtyczkę.
+### Ile to zajmuje miejsca (ważne przy wielu brzmieniach)
+Próbki są wkompilowane w wtyczkę. Pomiar dla jednego brzmienia, 49 klawiszy, mono, 16 bitów, 44,1 kHz:
 
-Rozmiar: próbki są wkompilowane w wtyczkę. Celuj w **maks. ok. 80 MB** w sumie (mono, 16 bitów, 61 próbek po 4 s to ok. 21 MB).
+| Wariant | WAV | FLAC (typowo) |
+|---|---|---|
+| 3 s na klawisz, każdy klawisz | 13 MB | 6-8 MB |
+| 2 s na klawisz, każdy klawisz | 8,6 MB | 4-6 MB |
+| 3 s, co drugi klawisz | 6,6 MB | 3-4 MB |
+| 3 s, co trzeci klawisz | 4,5 MB | 2-3 MB |
+
+Przykład: 15 brzmień po 3 s na każdy klawisz to ok. 90-120 MB, a przy próbkach co drugi klawisz ok. 45-60 MB.
+Wszystkie 100+ brzmień na raz nie jest rozsądne (kilkaset MB). Dlatego wtyczka ma dwa sposoby dodawania brzmień:
+
+**A) Wkompilowane (Twój wybór kilkunastu).** Dodajesz folder do `Samples/` na GitHubie i wtyczka buduje się od nowa. Plik wtyczki
+rośnie o rozmiar próbek. W pamięci RAM siedzi tylko **aktualnie wybrane** brzmienie (ok. 30 MB), reszta czeka w pliku.
+
+**B) Z folderu użytkownika (bez przebudowy i bez limitu).** Kliknij w oknie wtyczki **Add sounds**. Otworzy się folder
+(Windows: `%APPDATA%\Student Audio\Pocket Keys\Sounds`, macOS: `~/Library/Application Support/Student Audio/Pocket Keys/Sounds`).
+Wrzuć tam podfolder z próbkami (taka sama struktura jak wyżej: nazwa folderu = nazwa brzmienia). Po 2-3 sekundach brzmienie pojawi się
+w menu w sekcji **Your sounds**, bez zamykania wtyczki. Tak możesz dodać dowolnie dużo brzmień, ale muszą one leżeć na komputerze, na którym
+używasz wtyczki (przy przekazaniu wtyczki komuś innemu nie pojawią się u niego).
+
+Wtyczka **czyta pliki tylko z tego jednego folderu** (nic nie zapisuje, nie łączy się z internetem). Przycisk **Add sounds** tworzy ten folder
+i otwiera go w Eksploratorze.
+
+### Podmiana próbek na GitHubie
+1. Wrzuć swoje foldery do `Samples/` (na GitHubie: *Add file → Upload files*, przeciągnij foldery).
+2. Folder `Demo` możesz zostawić: jest pomijany, gdy są inne brzmienia.
+3. Poczekaj na nowy przebieg w Actions i pobierz wtyczkę.
 
 ## 4. Rozwiązywanie problemów
 
@@ -98,11 +144,14 @@ Rozmiar: próbki są wkompilowane w wtyczkę. Celuj w **maks. ok. 80 MB** w sumi
 | Dźwięk przesterowany | Obniż pokrętło Gain. Przy akordach głosy się sumują. |
 | Nuty brzmią o oktawę za nisko/wysoko | Inna konwencja numeracji oktaw. Użyj numerów MIDI w nazwach plików. |
 | Skrypt znajduje za dużo/za mało nut | Zmień `--threshold` (np. `-40` lub `-60`) albo `--min-gap`. |
-| Czerwony przebieg w Actions | Skopiuj końcówkę błędu i wklej do Claude. |
+| Czerwony przebieg w Actions, w kroku Checkout błąd `couldn't find remote ref` z 64-znakowym hashem | Repozytorium używa SHA-256. W pliku `.github/workflows/build.yml` krok `actions/checkout` musi mieć `env: GIT_DEFAULT_HASH: sha256` (w tej wersji projektu już jest). |
+| Czerwony przebieg w Actions (inny błąd) | Skopiuj końcówkę błędu i wklej do Claude. |
+| macOS: „job was not acquired by Runner” | Chwilowy problem GitHuba z dostępnością maszyn macOS. Spróbuj ponownie później, wersja Windows nie jest tym dotknięta. |
 
 ## 5. Pomysły na rozbudowę (kolejne wersje)
 
 - zapętlanie próbek (organy, smyczki grające dowolnie długo),
+- brzmienia widoczne jako presety w menu DAW (zmiana brzmienia komunikatem MIDI Program Change),
 - warstwy velocity (jeśli klawiatura reaguje na siłę nacisku),
 - własny wygląd (grafika, kolory),
 - pitch bend, vibrato, wbudowany pogłos i chorus,
@@ -123,7 +172,8 @@ CMakeLists.txt            konfiguracja budowania
 Source/PluginProcessor.*  silnik: wczytanie próbek, mapowanie, głosy, filtr, gain
 Source/PluginEditor.*     okno wtyczki (pokrętła, klawiatura)
 Source/NoteParser.h       rozpoznawanie nuty z nazwy pliku
-Samples/                  Twoje próbki (domyślnie: DEMO)
+Samples/<Brzmienie>/      Twoje brzmienia (każdy folder = jedno brzmienie w menu)
+tests/                    test silnika (opcjonalny, dla programistów)
 tools/slice_chromatic.py  cięcie nagrania na próbki
 .github/workflows/        automatyczne budowanie na GitHubie
 ```

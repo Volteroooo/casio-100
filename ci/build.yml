@@ -20,6 +20,15 @@ jobs:
           - { name: macOS,   os: macos-latest }
 
     steps:
+      # GitHub pozwala teraz tworzyć repozytoria w dwóch formatach: SHA-1 (40-znakowe hashe)
+      # i SHA-256 (64-znakowe). Ten krok sam rozpoznaje format i ustawia checkout poprawnie.
+      - name: Detect repository hash format
+        shell: bash
+        run: |
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            echo "GIT_DEFAULT_HASH=sha256" >> "$GITHUB_ENV"
+          fi
+
       - uses: actions/checkout@v4
 
       - name: Configure

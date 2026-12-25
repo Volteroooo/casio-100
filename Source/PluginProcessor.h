@@ -5,11 +5,14 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_dsp/juce_dsp.h>
 
+#include <atomic>
+#include <vector>
+
 class PocketKeysProcessor : public juce::AudioProcessor
 {
 public:
     PocketKeysProcessor();
-    ~PocketKeysProcessor() override = default;
+    ~PocketKeysProcessor() override;
 
     // --- AudioProcessor -----------------------------------------------------
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
@@ -36,23 +39,69 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
+    // --- Brzmienia (patche) ---------------------------------------------------
+    struct PatchEntry
+    {
+        juce::String name;
+        bool isUserPatch = false;   // true = z folderu użytkownika (nie wkompilowane)
+    };
+
+    // Lista wszystkich brzmień: najpierw wkompilowane, potem użytkownika.
+    std::vector<PatchEntry> getPatchList() const;
+
+    juce::String getCurrentPatchName() const;
+
+    // Wybór brzmienia. Wczytuje w tle, dźwięk nie zacina się.
+    // synchronous = true wczytuje od razu (używane przy starcie i odczycie projektu).
+    bool requestPatch (const juce::String& name, bool synchronous = false);
+
+    bool isLoadingPatch() const noexcept { return pendingLoads.load() > 0; }
+
+    // Przeszukuje folder użytkownika. Zwraca true, jeśli lista się zmieniła.
+    bool rescanUserPatches();
+
+    // Folder, do którego można dorzucać własne brzmienia bez przebudowywania wtyczki.
+    static juce::File getUserSoundsFolder();
+
     // --- Dostępne dla edytora -------------------------------------------------
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keyboardState;   // klawiatura na ekranie
 
-    int getNumLoadedSamples() const noexcept { return numLoadedSamples; }
-    int getLowestSampleNote() const noexcept { return lowestNote; }
-    int getHighestSampleNote() const noexcept { return highestNote; }
+    int getNumLoadedSamples() const noexcept { return numLoadedSamples.load(); }
+    int getLowestSampleNote() const noexcept { return lowestNote.load(); }
+    int getHighestSampleNote() const noexcept { return highestNote.load(); }
 
     static constexpr const char* idGain      = "gain";
     static constexpr const char* idAttack    = "attack";
     static constexpr const char* idRelease   = "release";
     static constexpr const char* idCutoff    = "cutoff";
     static constexpr const char* idResonance = "resonance";
+    static constexpr const char* statePatchProperty = "patch";
 
 private:
+    struct SampleRef
+    {
+        int note = -1;
+        juce::String name;
+        const char* data = nullptr;   // próbka wkompilowana w wtyczkę...
+        int size = 0;
+        juce::File file;              // ...albo plik z folderu użytkownika
+    };
+
+    struct PatchInfo
+    {
+        juce::String name;
+        bool isUserPatch = false;
+        std::vector<SampleRef> samples;   // posortowane wg nuty, bez duplikatów
+    };
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
-    void loadEmbeddedSamples();
+
+    static void normaliseSamples (PatchInfo& patch);
+    void buildEmbeddedPatches();
+    std::vector<PatchInfo> scanUserPatches() const;
+    bool findPatch (const juce::String& name, PatchInfo& result) const;
+    void loadPatch (const PatchInfo& patch, int ticket);
     void updateEnvelopeIfNeeded (float attackSeconds, float releaseSeconds);
 
     juce::Synthesiser synth;
@@ -71,11 +120,23 @@ private:
 
     float lastAttack  = -1.0f;
     float lastRelease = -1.0f;
+    std::atomic<bool> envelopeDirty { true };
     double currentSampleRate = 44100.0;
 
-    int numLoadedSamples = 0;
-    int lowestNote = -1;
-    int highestNote = -1;
+    mutable juce::CriticalSection patchLock;
+    std::vector<PatchInfo> embeddedPatches;
+    std::vector<PatchInfo> userPatches;
+    juce::String currentPatchName;     // aktualnie wczytane
+    juce::String requestedPatchName;   // ostatnio wybrane (zapisywane w projekcie)
+
+    std::atomic<int> numLoadedSamples { 0 };
+    std::atomic<int> lowestNote { -1 };
+    std::atomic<int> highestNote { -1 };
+    std::atomic<int> latestTicket { 0 };
+    std::atomic<int> pendingLoads { 0 };
+
+    // musi być ostatnie: niszczone jako pierwsze (czeka na zakończenie wczytywania)
+    juce::ThreadPool loader { juce::ThreadPool::Options{}.withNumberOfThreads (1) };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PocketKeysProcessor)
 };

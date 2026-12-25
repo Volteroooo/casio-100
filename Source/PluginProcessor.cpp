@@ -2,10 +2,10 @@
 #include "PluginEditor.h"
 #include "NoteParser.h"
 
-#include <BinaryData.h>   // próbki wkompilowane w wtyczkę (folder Samples/)
+#include <BinaryData.h>   // brzmienia wkompilowane w wtyczkę (folder Samples/)
 
 #include <algorithm>
-#include <vector>
+#include <map>
 
 namespace
 {
@@ -95,20 +95,42 @@ PocketKeysProcessor::PocketKeysProcessor()
     for (int i = 0; i < kNumVoices; ++i)
         synth.addVoice (new juce::SamplerVoice());
 
-    loadEmbeddedSamples();
+    buildEmbeddedPatches();
+    rescanUserPatches();
+
+    const auto list = getPatchList();
+    if (! list.empty())
+        requestPatch (list.front().name, true);   // pierwsze brzmienie od razu gotowe
+}
+
+PocketKeysProcessor::~PocketKeysProcessor()
+{
+    loader.removeAllJobs (true, 20000);
 }
 
 //==============================================================================
-void PocketKeysProcessor::loadEmbeddedSamples()
+void PocketKeysProcessor::normaliseSamples (PatchInfo& patch)
 {
-    struct Entry
-    {
-        int note;
-        juce::String name;
-        std::unique_ptr<juce::AudioFormatReader> reader;
-    };
+    auto& s = patch.samples;
 
-    std::vector<Entry> entries;
+    std::stable_sort (s.begin(), s.end(), [] (const SampleRef& a, const SampleRef& b)
+    {
+        if (a.note != b.note)
+            return a.note < b.note;
+
+        return a.name.compareNatural (b.name) < 0;
+    });
+
+    // dwie próbki na tej samej nucie -> zostaje pierwsza
+    s.erase (std::unique (s.begin(), s.end(), [] (const SampleRef& a, const SampleRef& b)
+                          { return a.note == b.note; }),
+             s.end());
+}
+
+void PocketKeysProcessor::buildEmbeddedPatches()
+{
+    // Pliki są wkompilowane pod nazwami "<Brzmienie>__<plik>", np. "Organy__KEYS_036.wav".
+    std::map<juce::String, PatchInfo> grouped;
 
     for (int i = 0; i < BinaryData::namedResourceListSize; ++i)
     {
@@ -121,7 +143,17 @@ void PocketKeysProcessor::loadEmbeddedSamples()
         if (data == nullptr || size <= 0)
             continue;
 
-        const int note = NoteParser::fromFilename (originalName);
+        juce::String patchName = "Default";
+        juce::String fileName = originalName;
+
+        const int separator = originalName.indexOf ("__");
+        if (separator > 0)
+        {
+            patchName = originalName.substring (0, separator);
+            fileName = originalName.substring (separator + 2);
+        }
+
+        const int note = NoteParser::fromFilename (fileName);
 
         if (note < 0)
         {
@@ -129,46 +161,258 @@ void PocketKeysProcessor::loadEmbeddedSamples()
             continue;
         }
 
-        auto stream = std::make_unique<juce::MemoryInputStream> (data, (size_t) size, false);
+        SampleRef ref;
+        ref.note = note;
+        ref.name = fileName;
+        ref.data = data;
+        ref.size = size;
+
+        auto& patch = grouped[patchName];
+        patch.name = patchName;
+        patch.samples.push_back (std::move (ref));
+    }
+
+    std::vector<PatchInfo> result;
+
+    for (auto& entry : grouped)
+    {
+        normaliseSamples (entry.second);
+
+        if (! entry.second.samples.empty())
+            result.push_back (std::move (entry.second));
+    }
+
+    std::sort (result.begin(), result.end(), [] (const PatchInfo& a, const PatchInfo& b)
+               { return a.name.compareNatural (b.name) < 0; });
+
+    const juce::ScopedLock sl (patchLock);
+    embeddedPatches = std::move (result);
+}
+
+juce::File PocketKeysProcessor::getUserSoundsFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+               .getChildFile ("Student Audio")
+               .getChildFile ("Pocket Keys")
+               .getChildFile ("Sounds");
+}
+
+std::vector<PocketKeysProcessor::PatchInfo> PocketKeysProcessor::scanUserPatches() const
+{
+    std::vector<PatchInfo> result;
+
+    const auto root = getUserSoundsFolder();
+    if (! root.isDirectory())
+        return result;
+
+    auto folders = root.findChildFiles (juce::File::findDirectories, false);
+
+    for (const auto& folder : folders)
+    {
+        PatchInfo patch;
+        patch.name = folder.getFileName();
+        patch.isUserPatch = true;
+
+        for (const auto& file : folder.findChildFiles (juce::File::findFiles, false, "*.wav;*.flac;*.aif;*.aiff"))
+        {
+            const int note = NoteParser::fromFilename (file.getFileName());
+
+            if (note < 0)
+                continue;
+
+            SampleRef ref;
+            ref.note = note;
+            ref.name = file.getFileName();
+            ref.file = file;
+            patch.samples.push_back (std::move (ref));
+        }
+
+        normaliseSamples (patch);
+
+        if (! patch.samples.empty())
+            result.push_back (std::move (patch));
+    }
+
+    std::sort (result.begin(), result.end(), [] (const PatchInfo& a, const PatchInfo& b)
+               { return a.name.compareNatural (b.name) < 0; });
+
+    return result;
+}
+
+bool PocketKeysProcessor::rescanUserPatches()
+{
+    auto fresh = scanUserPatches();
+
+    const juce::ScopedLock sl (patchLock);
+
+    // nazwa brzmienia użytkownika nie może powtarzać nazwy wkompilowanego
+    for (auto& patch : fresh)
+        for (;;)
+        {
+            const bool clash = std::any_of (embeddedPatches.begin(), embeddedPatches.end(),
+                                            [&] (const PatchInfo& e) { return e.name == patch.name; });
+            if (! clash)
+                break;
+
+            patch.name += " (user)";
+        }
+
+    bool same = fresh.size() == userPatches.size();
+
+    for (size_t i = 0; same && i < fresh.size(); ++i)
+        same = fresh[i].name == userPatches[i].name
+               && fresh[i].samples.size() == userPatches[i].samples.size();
+
+    if (same)
+        return false;
+
+    userPatches = std::move (fresh);
+    return true;
+}
+
+std::vector<PocketKeysProcessor::PatchEntry> PocketKeysProcessor::getPatchList() const
+{
+    std::vector<PatchEntry> list;
+    const juce::ScopedLock sl (patchLock);
+
+    for (auto& p : embeddedPatches)
+        list.push_back ({ p.name, false });
+
+    for (auto& p : userPatches)
+        list.push_back ({ p.name, true });
+
+    return list;
+}
+
+bool PocketKeysProcessor::findPatch (const juce::String& name, PatchInfo& result) const
+{
+    const juce::ScopedLock sl (patchLock);
+
+    for (auto* group : { &embeddedPatches, &userPatches })
+        for (auto& p : *group)
+            if (p.name == name)
+            {
+                result = p;
+                return true;
+            }
+
+    return false;
+}
+
+juce::String PocketKeysProcessor::getCurrentPatchName() const
+{
+    const juce::ScopedLock sl (patchLock);
+    return currentPatchName;
+}
+
+//==============================================================================
+bool PocketKeysProcessor::requestPatch (const juce::String& name, bool synchronous)
+{
+    PatchInfo info;
+
+    if (! findPatch (name, info))
+        return false;
+
+    {
+        const juce::ScopedLock sl (patchLock);
+        requestedPatchName = name;
+    }
+
+    const int ticket = ++latestTicket;
+    ++pendingLoads;
+
+    if (synchronous)
+    {
+        loadPatch (info, ticket);
+        --pendingLoads;
+    }
+    else
+    {
+        loader.addJob ([this, info = std::move (info), ticket]
+                       {
+                           loadPatch (info, ticket);
+                           --pendingLoads;
+                       });
+    }
+
+    return true;
+}
+
+void PocketKeysProcessor::loadPatch (const PatchInfo& patch, int ticket)
+{
+    struct Opened
+    {
+        int note;
+        juce::String name;
+        std::unique_ptr<juce::AudioFormatReader> reader;
+    };
+
+    std::vector<Opened> opened;
+
+    for (const auto& sample : patch.samples)
+    {
+        if (ticket != latestTicket.load())
+            return;   // w międzyczasie wybrano inne brzmienie
+
+        std::unique_ptr<juce::InputStream> stream;
+
+        if (sample.data != nullptr)
+            stream = std::make_unique<juce::MemoryInputStream> (sample.data, (size_t) sample.size, false);
+        else
+            stream = sample.file.createInputStream();
+
+        if (stream == nullptr)
+            continue;
+
         std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (std::move (stream)));
 
         if (reader == nullptr)
         {
-            DBG ("Nie udało się odczytać pliku: " << originalName);
+            DBG ("Nie udało się odczytać pliku: " << sample.name);
             continue;
         }
 
-        entries.push_back ({ note, originalName, std::move (reader) });
+        opened.push_back ({ sample.note, sample.name, std::move (reader) });
     }
 
-    std::sort (entries.begin(), entries.end(),
-               [] (const Entry& a, const Entry& b) { return a.note < b.note; });
-
-    // dwie próbki na tej samej nucie -> zostaje pierwsza
-    entries.erase (std::unique (entries.begin(), entries.end(),
-                                [] (const Entry& a, const Entry& b) { return a.note == b.note; }),
-                   entries.end());
-
     // Każda próbka obejmuje swoją nutę i nuty sąsiednie do połowy odległości
-    // od następnej próbki (dzięki temu działa też, gdy nagrałeś co 2-3 półtony).
-    for (size_t i = 0; i < entries.size(); ++i)
+    // od następnej próbki (działa też, gdy nagrałeś co 2-3 półtony).
+    juce::ReferenceCountedArray<juce::SynthesiserSound> newSounds;
+
+    for (size_t i = 0; i < opened.size(); ++i)
     {
-        const int note  = entries[i].note;
-        const int lower = (i == 0) ? 0 : (entries[i - 1].note + note) / 2 + 1;
-        const int upper = (i + 1 == entries.size()) ? 127 : (note + entries[i + 1].note) / 2;
+        if (ticket != latestTicket.load())
+            return;
+
+        const int note  = opened[i].note;
+        const int lower = (i == 0) ? 0 : (opened[i - 1].note + note) / 2 + 1;
+        const int upper = (i + 1 == opened.size()) ? 127 : (note + opened[i + 1].note) / 2;
 
         juce::BigInteger range;
         range.setRange (lower, upper - lower + 1, true);
 
-        synth.addSound (new juce::SamplerSound (entries[i].name, *entries[i].reader, range, note,
-                                                0.003,   // attack (s) - nadpisywane parametrem
-                                                0.25,    // release (s) - nadpisywane parametrem
-                                                30.0));  // maks. długość próbki (s)
+        newSounds.add (new juce::SamplerSound (opened[i].name, *opened[i].reader, range, note,
+                                               0.003,   // attack (s) - nadpisywane parametrem
+                                               0.25,    // release (s) - nadpisywane parametrem
+                                               30.0));  // maks. długość próbki (s)
     }
 
-    numLoadedSamples = (int) entries.size();
-    lowestNote  = entries.empty() ? -1 : entries.front().note;
-    highestNote = entries.empty() ? -1 : entries.back().note;
+    if (ticket != latestTicket.load())
+        return;
+
+    // Podmiana brzmienia. Nuty, które już grają, wybrzmiewają starym brzmieniem.
+    synth.clearSounds();
+
+    for (auto* sound : newSounds)
+        synth.addSound (sound);
+
+    envelopeDirty = true;
+    numLoadedSamples = (int) opened.size();
+    lowestNote  = opened.empty() ? -1 : opened.front().note;
+    highestNote = opened.empty() ? -1 : opened.back().note;
+
+    const juce::ScopedLock sl (patchLock);
+    currentPatchName = patch.name;
 }
 
 //==============================================================================
@@ -192,6 +436,7 @@ void PocketKeysProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     resonanceSmoothed.setCurrentAndTargetValue (resonanceParam->load());
 
     lastAttack = lastRelease = -1.0f;   // wymusza ustawienie obwiedni
+    envelopeDirty = true;
 }
 
 bool PocketKeysProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -202,7 +447,9 @@ bool PocketKeysProcessor::isBusesLayoutSupported (const BusesLayout& layouts) co
 
 void PocketKeysProcessor::updateEnvelopeIfNeeded (float attackSeconds, float releaseSeconds)
 {
-    if (juce::exactlyEqual (attackSeconds, lastAttack) && juce::exactlyEqual (releaseSeconds, lastRelease))
+    const bool dirty = envelopeDirty.exchange (false);
+
+    if (! dirty && juce::exactlyEqual (attackSeconds, lastAttack) && juce::exactlyEqual (releaseSeconds, lastRelease))
         return;
 
     lastAttack  = attackSeconds;
@@ -279,15 +526,30 @@ juce::AudioProcessorEditor* PocketKeysProcessor::createEditor()
 
 void PocketKeysProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    if (auto xml = apvts.copyState().createXml())
+    auto state = apvts.copyState();
+
+    {
+        const juce::ScopedLock sl (patchLock);
+        state.setProperty (statePatchProperty, requestedPatchName, nullptr);
+    }
+
+    if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
 
 void PocketKeysProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
+    {
         if (xml->hasTagName (apvts.state.getType()))
+        {
+            const auto patch = xml->getStringAttribute (statePatchProperty);
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
+
+            if (patch.isNotEmpty())
+                requestPatch (patch, true);   // odczyt projektu: brzmienie gotowe od razu
+        }
+    }
 }
 
 //==============================================================================

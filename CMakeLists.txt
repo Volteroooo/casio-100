@@ -23,30 +23,54 @@ FetchContent_Declare(JUCE
     GIT_SHALLOW    ON)
 FetchContent_MakeAvailable(JUCE)
 
-# --- Próbki ---------------------------------------------------------------
-# Wszystkie pliki z folderu Samples/ są wkompilowane w wtyczkę.
+# --- Brzmienia (próbki) -----------------------------------------------------
+# Każdy podfolder w Samples/ to osobne brzmienie (nazwa folderu = nazwa w menu), np.:
+#   Samples/Organy/KEYS_036.flac
+#   Samples/Pianino/KEYS_036.flac
+# Pliki luzem w Samples/ trafiają do brzmienia "Default".
+# Wszystko jest wkompilowane w wtyczkę.
 set(POCKETKEYS_SAMPLES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Samples"
-    CACHE PATH "Folder z próbkami (WAV/FLAC)")
+    CACHE PATH "Folder z brzmieniami (WAV/FLAC)")
 
-file(GLOB SAMPLE_FILES CONFIGURE_DEPENDS
+file(GLOB_RECURSE FOUND_SAMPLES CONFIGURE_DEPENDS
+    RELATIVE "${POCKETKEYS_SAMPLES_DIR}"
     "${POCKETKEYS_SAMPLES_DIR}/*.wav"
     "${POCKETKEYS_SAMPLES_DIR}/*.WAV"
     "${POCKETKEYS_SAMPLES_DIR}/*.flac"
     "${POCKETKEYS_SAMPLES_DIR}/*.FLAC")
 
-# Pliki DEMO_* są pomijane, gdy w folderze są też inne (Twoje) próbki,
-# więc nie trzeba ich kasować przy podmianie.
-set(REAL_SAMPLE_FILES ${SAMPLE_FILES})
-list(FILTER REAL_SAMPLE_FILES EXCLUDE REGEX "/DEMO_[^/]*$")
-if(REAL_SAMPLE_FILES)
-    set(SAMPLE_FILES ${REAL_SAMPLE_FILES})
+# Pliki DEMO_* są pomijane, gdy są też inne (Twoje) próbki.
+set(REAL_SAMPLES ${FOUND_SAMPLES})
+list(FILTER REAL_SAMPLES EXCLUDE REGEX "(^|/)DEMO_[^/]*$")
+if(REAL_SAMPLES)
+    set(FOUND_SAMPLES ${REAL_SAMPLES})
 endif()
 
-if(NOT SAMPLE_FILES)
+if(NOT FOUND_SAMPLES)
     message(FATAL_ERROR
         "Brak plików WAV/FLAC w folderze: ${POCKETKEYS_SAMPLES_DIR}\n"
         "Wrzuć tam swoje próbki (patrz README.md).")
 endif()
+
+# Pliki są kopiowane pod nazwami "<Brzmienie>__<plik>", bo wkompilowane zasoby
+# nie mogą mieć powtarzających się nazw (np. 036.wav w kilku brzmieniach).
+set(FLAT_DIR "${CMAKE_BINARY_DIR}/pocketkeys_samples")
+file(REMOVE_RECURSE "${FLAT_DIR}")
+file(MAKE_DIRECTORY "${FLAT_DIR}")
+
+set(SAMPLE_FILES "")
+foreach(rel IN LISTS FOUND_SAMPLES)
+    get_filename_component(rel_dir  "${rel}" DIRECTORY)
+    get_filename_component(rel_name "${rel}" NAME)
+    if(rel_dir STREQUAL "")
+        set(patch_name "Default")
+    else()
+        string(REPLACE "/" " - " patch_name "${rel_dir}")
+    endif()
+    set(flat_file "${FLAT_DIR}/${patch_name}__${rel_name}")
+    configure_file("${POCKETKEYS_SAMPLES_DIR}/${rel}" "${flat_file}" COPYONLY)
+    list(APPEND SAMPLE_FILES "${flat_file}")
+endforeach()
 
 juce_add_binary_data(PocketKeysSamples SOURCES ${SAMPLE_FILES})
 
@@ -93,3 +117,11 @@ target_link_libraries(PocketKeys
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags)
+
+# --- Testy dla programistów (domyślnie wyłączone) ---------------------------
+option(POCKETKEYS_BUILD_TESTS "Zbuduj testy silnika" OFF)
+if(POCKETKEYS_BUILD_TESTS)
+    add_executable(PocketKeysTests tests/engine_test.cpp)
+    target_include_directories(PocketKeysTests PRIVATE "${juce_SOURCE_DIR}/modules")
+    target_link_libraries(PocketKeysTests PRIVATE PocketKeys)
+endif()
